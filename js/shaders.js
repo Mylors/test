@@ -18,7 +18,7 @@ struct Patch { vec4 o, ax, ay, az, prm, c0, c1, tm, ex; };
 uniform sampler2D uPatches;
 uniform sampler2D uPath;
 uniform sampler2D uSway;
-uniform int NP, PATH_N, SWAY_MAX;
+uniform int NP, PATH_N, SWAY_MAX, FAST_SHADE;
 uniform float SHZ, LIVE;
 uniform vec2 BEAT;
 uniform float TLIGHT, T, TH, HITT, RISE, OMG, PH0, TH0, SPN, YLO, YHI, TBURN, TEND;
@@ -203,7 +203,8 @@ float lightOf(vec3 q,float h){
 float burnOf(vec3 q, float s, float u, int k){
   float d=length(q-HERO);
   float t=TBURN+1.42*sqrt(max(d,0.))*(1.-.04*d);
-  t+=.42*(vn(q*5.5)-.5)+.20*(vn(q*17.)-.5)+.07*(vn(q*46.)-.5);
+  t+=.42*(vn(q*5.5)-.5)+.20*(vn(q*17.)-.5);
+  if(FAST_SHADE==0) t+=.07*(vn(q*46.)-.5);
   if(k==0||k==4) t-=.22*pow(abs(u),2.)*sst(.1,.4,s)+.10*s-.12;
   return t;
 }
@@ -264,11 +265,28 @@ vec4 grain(Patch p, vec2 su, out float px){
   return vec4(id,length(f),h21(id+vec2(p.c1.w*917.,p.c1.w*331.)));
 }`;
 
+  // Dedicated fast shadow vertex shader: only evaluates surf() ONCE (no normal finite differences!)
+  const SHADOW_VS = COMMON + `
+uniform mat4 VP;
+layout(location=0) in vec2 g;
+layout(location=1) in int pid;
+out vec3 vL;
+out vec2 vSU;
+flat out int vP;
+void main(){
+  Patch p=getPatch(pid);
+  float s=g.x, u=g.y, b=bloomOf(p);
+  vec3 q=surf(p,s,u,b);
+  vL=(T>TBURN-.5)?surf0(p,s,u,b,0.):q;
+  vSU=g;
+  vP=pid;
+  gl_Position=VP*vec4(rotY(q,TH),1.);
+}`;
+
   const SHADOW_FS = COMMON + GRAIN + `
-in vec3 vL, vWpos, vN;
+in vec3 vL;
 in vec2 vSU;
 flat in int vP;
-in vec4 vSh;
 void main(){
   Patch p=getPatch(vP);
   float px;
@@ -316,6 +334,7 @@ vec3 bump(vec3 N, vec3 q, float h){
 
 float streak(float u,float s,float id){
   float w=fwidth(u);
+  if(FAST_SHADE>0) return mix(vn(vec3(u*17.,s*1.5,id*53.)),.5,sst(.25,.6,w*17.));
   return .55*mix(vn(vec3(u*17.,s*1.5,id*53.)),.5,sst(.25,.6,w*17.))
         +.30*mix(vn(vec3(u*41.,s*2.5,id*91.)),.5,sst(.25,.6,w*41.))
         +.15*mix(vn(vec3(u*95.,s*5.,id*17.)),.5,sst(.25,.6,w*95.));
@@ -349,22 +368,24 @@ void main(){
   vec3 V=normalize(EYE-vWpos), N=normalize(vN); if(dot(N,V)<0.) N=-N;
   vec3 col, emi=vec3(0.); float au=abs(u), id=p.c1.w, hgt=0.; vec2 mt=vec2(0.);
 
-  if(m==0){ mt=vec2(s*p.ax.w,u*p.ay.w*tepW(p,s));
-    hgt=.0055*(streak(u,s,id)-.5)*(1.-.5*s)+.002*(vn(vec3(s*38.,u*9.,id*13.))-.5); }
-  else if(m==1){ mt=vec2(s*p.ax.w*1.2,u*p.ax.w*(.12+.75*p.prm.x)*s); hgt=.004*(streak(u*1.4,s,id)-.5); }
-  else if(m==2) hgt=.003*(streak(u*.8,s,id)-.5);
-  else if(m==4) hgt=.002*(streak(u*2.5,s*.6,id)-.5);
-  else if(m==7) hgt=.002*vn(vec3(u*9.,s*14.,id*40.));
-  else if(m==6) hgt=.0018*vn(vec3(s*40.,u*22.,id*60.));
+  if(m==0) mt=vec2(s*p.ax.w,u*p.ay.w*tepW(p,s));
+  if(FAST_SHADE==0){
+    if(m==0){ hgt=.0055*(streak(u,s,id)-.5)*(1.-.5*s)+.002*(vn(vec3(s*38.,u*9.,id*13.))-.5); }
+    else if(m==1){ mt=vec2(s*p.ax.w*1.2,u*p.ax.w*(.12+.75*p.prm.x)*s); hgt=.004*(streak(u*1.4,s,id)-.5); }
+    else if(m==2) hgt=.003*(streak(u*.8,s,id)-.5);
+    else if(m==4) hgt=.002*(streak(u*2.5,s*.6,id)-.5);
+    else if(m==7) hgt=.002*vn(vec3(u*9.,s*14.,id*40.));
+    else if(m==6) hgt=.0018*vn(vec3(s*40.,u*22.,id*60.));
 
-  if(m==1){
-    vec2 w=mt*13.+id*57., ci=floor(w); vec3 q=h31(ci.x*7.13+ci.y*113.7+id*971.);
-    float rd=mix(.06,.17,q.z*q.z)*step(.58,h21(ci+id*31.)); vec2 e=fract(w)-.5-(q.xy-.5)*.5;
-    float d2=dot(e,e)/(rd*rd+1e-6);
-    float wet=(rd>0.&&d2<1.)?sst(.5,1.4,age)*sst(.45,.9,bt)*sst(2.,6.,px*rd*4.):0.;
-    if(wet>0.) hgt=mix(hgt,sqrt(max(0.,1.-d2))*rd/13.*.75,wet);
+    if(m==1){
+      vec2 w=mt*13.+id*57., ci=floor(w); vec3 q=h31(ci.x*7.13+ci.y*113.7+id*971.);
+      float rd=mix(.06,.17,q.z*q.z)*step(.58,h21(ci+id*31.)); vec2 e=fract(w)-.5-(q.xy-.5)*.5;
+      float d2=dot(e,e)/(rd*rd+1e-6);
+      float wet=(rd>0.&&d2<1.)?sst(.5,1.4,age)*sst(.45,.9,bt)*sst(2.,6.,px*rd*4.):0.;
+      if(wet>0.) hgt=mix(hgt,sqrt(max(0.,1.-d2))*rd/13.*.75,wet);
+    }
+    N=bump(N,vWpos,hgt);
   }
-  N=bump(N,vWpos,hgt);
 
   float dr=length((vL-DOME)*vec3(1.,.80,1.))/1.15;
   float ao=mix(.16,1.,sst(.35,1.0,dr));
@@ -459,7 +480,7 @@ out float vSoft;
 void put(vec3 w, float size, float minpx){
   gl_Position=VP*vec4(w,1.);
   float z=max(gl_Position.w,.05);
-  float spread=clamp(pow(PDENS_INV*0.35, 0.25), 1.0, 1.65);
+  float spread=clamp(pow(PDENS_INV*0.35, 0.25), 1.0, 1.85);
   float mp=max(1.0, minpx*PSCALE*spread);
   float s=size*PXU/z*spread;
   float k=min(1., s/mp);
@@ -506,6 +527,8 @@ uniform float WRAP;
 void main(){
   float t=T+WRAP;
   Patch p=getPatch(pid);
+  float d0=length(p.o.xyz-HERO);
+  if(t<TBURN+1.42*sqrt(max(d0-.9,0.))-.75 || t>TBURN+1.42*sqrt(d0+1.2)+2.75){ hide(); return; }
   vec3 q=surf(p,a.x,a.y,1.);
   float tb=burnOf(q,a.x,a.y,int(p.o.w+.5)), g=t-tb;
   vec3 r3=h31(a.z*6151.+float(pid)*7.3);
@@ -643,7 +666,7 @@ void main(){
 uniform sampler2D S, G, D, P;
 uniform int CELL, PMIP, LOW_GRID;
 uniform ivec2 ANCH;
-uniform float PULSE, TT, RING, ASH, BIG;
+uniform float PULSE, TT, RING, ASH, BIG, HAS_AURA;
 uniform vec2 LV, BEAT;
 uniform vec4 H0, H1;
 uniform vec3 HC;
@@ -750,7 +773,7 @@ void main(){
       if(d<bd){ bd=d; b=i; }
     }
     k=v[b]; gl=g[b];
-  } else {
+  } else if(CELL==2){
     vec3 v[4], g[4], m=vec3(0.);
     for(int i=0;i<4;i++){
       ivec2 q=clamp(o+ivec2(i&1,i>>1), ivec2(0), lim);
@@ -767,6 +790,11 @@ void main(){
       if(d<bd){ bd=d; b=i; }
     }
     k=v[b]; gl=g[b];
+  } else {
+    ivec2 q=clamp(c, ivec2(0), lim);
+    k=texelFetch(S,q,0).rgb;
+    gl=texelFetch(G,q,0).rgb;
+    p=texelFetch(P,q,0).rgb;
   }
 
   float i0=id(c), z0=dz(c);
@@ -784,14 +812,19 @@ void main(){
   }
   if(ln&&i0>.5) k=k*vec3(.22,.12,.30)+vec3(.0030,.0006,.0052);
 
-  if(au(c)<.02){
+  if(HAS_AURA>.5 && au(c)<.02){
     float a1=0., a2=0., a3=0.;
-    for(int y=-3;y<=3;y++) for(int x=-3;x<=3;x++){
-      float r=length(vec2(float(x),float(y)));
-      if(r>3.3||r<.5) continue;
-      ivec2 q=c+ivec2(x,y);
-      float a=au(q)*step(dz(q),z0+1e-4);
-      if(r<1.5) a1=max(a1,a); else if(r<2.4) a2=max(a2,a); else a3=max(a3,a);
+    int radA=LOW_GRID>0?2:3;
+    for(int y=-3;y<=3;y++){
+      if(abs(y)>radA) continue;
+      for(int x=-3;x<=3;x++){
+        if(abs(x)>radA) continue;
+        float r=length(vec2(float(x),float(y)));
+        if(r>3.3||r<.5) continue;
+        ivec2 q=c+ivec2(x,y);
+        float a=au(q)*step(dz(q),z0+1e-4);
+        if(r<1.5) a1=max(a1,a); else if(r<2.4) a2=max(a2,a); else a3=max(a3,a);
+      }
     }
     bool ck=((c.x+c.y)&1)==0;
     vec3 au_=vec3(0.);
@@ -926,7 +959,7 @@ void main(){
 }`;
 
   FL.SHADERS = {
-    MESH_VS, SHADOW_FS, MESH_FS,
+    MESH_VS, SHADOW_VS, SHADOW_FS, MESH_FS,
     PT_FS, FLY_VS, ASH_VS, TRAIL_VS, BURST_VS,
     FLARE_VS, FLARE_FS,
     QUAD_VS, COMPOSE_FS, PIXEL_FS, RESOLVE_FS, DOWN_FS, UP_FS, FINAL_FS,
