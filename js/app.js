@@ -6,9 +6,10 @@
   const canvas = document.getElementById('glCanvas');
   const params = new URLSearchParams(window.location.search);
 
-  // Pick smooth default quality automatically (mobile -> fast, desktop -> balanced)
-  const isMobile = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent);
-  const defaultPreset = isMobile ? 'fast' : 'balanced';
+  // Pick smooth default quality automatically (mobile -> mobile preset, desktop -> balanced)
+  const isMobile = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 900);
+  const defaultPreset = isMobile ? 'mobile' : 'balanced';
   const preset = PRESETS[params.get('q')] ? params.get('q') : defaultPreset;
 
   let playing = params.get('pause') !== '1';

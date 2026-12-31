@@ -14,10 +14,17 @@ window.FlameLily = window.FlameLily || {};
   } = FL;
 
   const PRESETS = {
-    fast:     { label: 'Fast (540p)',      scale: 0.5, shadow: 1024, particles: 0.16 },
-    balanced: { label: 'Balanced (1080p)', scale: 1.0, shadow: 2048, particles: 0.38 },
-    high:     { label: 'High (1080p+)',    scale: 1.0, shadow: 2048, particles: 0.72 },
-    ultra:    { label: 'Ultra (4K orig)',  scale: 2.0, shadow: 4096, particles: 1.00 },
+    mobile:   { label: 'Mobile',           scale: 0.5, shadow: 768,  shTaps: 8,  particles: 0.055, mesh: 'mobile',   lowGrid: true,  outScale: 0.5 },
+    fast:     { label: 'Fast (540p)',      scale: 0.5, shadow: 1024, shTaps: 12, particles: 0.12,  mesh: 'mobile',   lowGrid: true,  outScale: 0.5 },
+    balanced: { label: 'Balanced (1080p)', scale: 1.0, shadow: 2048, shTaps: 16, particles: 0.35,  mesh: 'balanced', lowGrid: false, outScale: 1.0 },
+    high:     { label: 'High (1080p+)',    scale: 1.0, shadow: 2048, shTaps: 24, particles: 0.70,  mesh: 'ultra',    lowGrid: false, outScale: 1.0 },
+    ultra:    { label: 'Ultra (4K orig)',  scale: 2.0, shadow: 4096, shTaps: 24, particles: 1.00,  mesh: 'ultra',    lowGrid: false, outScale: 1.0 },
+  };
+
+  const MESH_RES = {
+    mobile:   [[26, 10], [16, 16], [10, 6],  [28, 24], [20, 6]],
+    balanced: [[56, 16], [28, 28], [16, 10], [48, 48], [40, 10]],
+    ultra:    [[96, 24], [40, 44], [24, 12], [80, 96], [64, 12]],
   };
 
   const modPos = (x, m) => ((x % m) + m) % m;
@@ -69,7 +76,6 @@ window.FlameLily = window.FlameLily || {};
       this.sway = new Sway(this.bq, this.spin);
       this._initDataTextures();
       this._initPrograms();
-      this._initMeshes();
       this._initQuads();
       this.setQuality(this.presetKey);
       this.prepMs = performance.now() - t0;
@@ -182,23 +188,23 @@ window.FlameLily = window.FlameLily || {};
         }
       }
 
-      const vao = gl.createVertexArray();
+      const vao = this._track('vao', gl.createVertexArray());
       gl.bindVertexArray(vao);
 
-      const vb = gl.createBuffer();
+      const vb = this._track('buf', gl.createBuffer());
       gl.bindBuffer(gl.ARRAY_BUFFER, vb);
       gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-      const ibInst = gl.createBuffer();
+      const ibInst = this._track('buf', gl.createBuffer());
       gl.bindBuffer(gl.ARRAY_BUFFER, ibInst);
       gl.bufferData(gl.ARRAY_BUFFER, new Int32Array(ids), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribIPointer(1, 1, gl.INT, 0, 0);
       gl.vertexAttribDivisor(1, 1);
 
-      const ebo = gl.createBuffer();
+      const ebo = this._track('buf', gl.createBuffer());
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
 
@@ -206,19 +212,20 @@ window.FlameLily = window.FlameLily || {};
       return { vao, indexCount: indices.length, instanceCount: ids.length };
     }
 
-    _initMeshes() {
+    _buildMeshes(level) {
       const kd = this.bq.kind;
       const filter = (kinds) => {
         const out = [];
         for (let i = 0; i < kd.length; i++) if (kinds.includes(kd[i])) out.push(i);
         return out;
       };
+      const r = MESH_RES[level] || MESH_RES.balanced;
       this.meshes = [
-        this._createGridVAO(filter([TEPAL, LEAF]), 96, 24),
-        this._createGridVAO(filter([ROSE]), 40, 44),
-        this._createGridVAO(filter([TUBE, ANTHER]), 24, 12),
-        this._createGridVAO(filter([RIBBON, KNOT]), 80, 96),
-        this._createGridVAO(filter([STEM]), 64, 12),
+        this._createGridVAO(filter([TEPAL, LEAF]), r[0][0], r[0][1]),
+        this._createGridVAO(filter([ROSE]), r[1][0], r[1][1]),
+        this._createGridVAO(filter([TUBE, ANTHER]), r[2][0], r[2][1]),
+        this._createGridVAO(filter([RIBBON, KNOT]), r[3][0], r[3][1]),
+        this._createGridVAO(filter([STEM]), r[4][0], r[4][1]),
       ];
     }
 
@@ -372,10 +379,20 @@ window.FlameLily = window.FlameLily || {};
       this.scale = scale;
       this.renderW = Math.round(W * scale);
       this.renderH = Math.round(H * scale);
+      this.outW = Math.round(W * (p.outScale || 1.0));
+      this.outH = Math.round(H * (p.outScale || 1.0));
+      this.canvas.width = this.outW;
+      this.canvas.height = this.outH;
       this.shadowSize = Math.min(p.shadow, this.maxTexSize);
+      this.shTaps = p.shTaps || 16;
       this.particleDensity = p.particles;
       this.useResolve = scale > 1.01;
       this.cellSize = Math.round(CELL * scale); // 2, 4, or 8
+      this.lowGrid = !!p.lowGrid && !this.useResolve;
+      this.pixelW = this.lowGrid ? Math.round(this.renderW / this.cellSize) : this.renderW;
+      this.pixelH = this.lowGrid ? Math.round(this.renderH / this.cellSize) : this.renderH;
+
+      this._buildMeshes(p.mesh || 'balanced');
 
       // Build particle clouds
       const rngP = new RNG(this.seed + 7919);
@@ -441,10 +458,10 @@ window.FlameLily = window.FlameLily || {};
       this.litTex = this._makeColorTex(rw, rh, false, this.useResolve);
       this.litFBO = this._makeFBO([this.litTex], this.dep);
 
-      this.comp1Tex = this._makeColorTex(rw, rh, true);
-      this.glowpTex = this._makeColorTex(rw, rh, true);
+      this.comp1Tex = this._makeColorTex(this.pixelW, this.pixelH, !this.lowGrid);
+      this.glowpTex = this._makeColorTex(this.pixelW, this.pixelH, true);
       this.comp1FBO = this._makeFBO([this.comp1Tex, this.glowpTex]);
-      this.comp1LitFBO = this._makeFBO([this.comp1Tex, this.glowpTex], this.dep);
+      this.comp1LitFBO = this.lowGrid ? null : this._makeFBO([this.comp1Tex, this.glowpTex], this.dep);
 
       this.shmTex = this._makeDepthTex(this.shadowSize, this.shadowSize, true);
       this.shFBO = this._makeFBO([], this.shmTex);
@@ -456,9 +473,10 @@ window.FlameLily = window.FlameLily || {};
         this.res2FBO = this._makeFBO([this.res2Tex]);
       }
 
-      // Bloom pyramid (7 levels based on W x H)
+      // Bloom pyramid (starts from W/2 on desktop, or pixelW/2 on mobile)
       this.mips = [];
-      for (let i = 1; i <= 7; i++) {
+      const mipStart = this.lowGrid ? 3 : 1; // lowGrid: 135x240..8x15 (5 mips); desktop: 540x960..8x15 (7 mips)
+      for (let i = mipStart; i <= 7; i++) {
         const mw = Math.max(1, W >> i);
         const mh = Math.max(1, H >> i);
         const tex = this._makeColorTex(mw, mh, true);
@@ -525,6 +543,7 @@ window.FlameLily = window.FlameLily || {};
       if (u.SPKI !== undefined) gl.uniform2f(u.SPKI, c.SPKI[0], c.SPKI[1]);
       if (u.HITP !== undefined) gl.uniform3f(u.HITP, 0.0, -1.42, 0.42);
       if (u.SHM !== undefined) gl.uniform1i(u.SHM, 0);
+      if (u.SH_TAPS !== undefined) gl.uniform1i(u.SH_TAPS, this.shTaps);
     }
 
     render(tRaw) {
@@ -690,7 +709,7 @@ window.FlameLily = window.FlameLily || {};
       const lvY = 0.030 * Math.pow(1 + near, 1.7) + 0.030 * sm((t - T_BURN) / 0.8) * (1 - sm((t - 12.0) / 0.8));
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.comp1FBO);
-      gl.viewport(0, 0, this.renderW, this.renderH);
+      gl.viewport(0, 0, this.pixelW, this.pixelH);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.comp0Tex);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.hdr2);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.dep);
@@ -704,6 +723,7 @@ window.FlameLily = window.FlameLily || {};
       gl.uniform1i(pu.P, 3);
       gl.uniform1i(pu.CELL, C);
       gl.uniform1i(pu.PMIP, this.useResolve ? 1 : 0);
+      gl.uniform1i(pu.LOW_GRID, this.lowGrid ? 1 : 0);
       gl.uniform2i(pu.ANCH, anchX, anchY);
       gl.uniform1f(pu.PULSE, Math.min(1.0, heart * 9));
       gl.uniform1f(pu.TT, t);
@@ -721,10 +741,16 @@ window.FlameLily = window.FlameLily || {};
       // ---- 6. Hero Heart Soft Flare ----
       this._unbindSamplers();
       if (heart > 0.003) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.comp1LitFBO);
-        gl.viewport(0, 0, this.renderW, this.renderH);
-        gl.enable(gl.DEPTH_TEST);
-        gl.depthMask(false);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.lowGrid ? this.comp1FBO : this.comp1LitFBO);
+        gl.viewport(0, 0, this.pixelW, this.pixelH);
+        if (this.lowGrid) {
+          gl.disable(gl.DEPTH_TEST);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, this.dep);
+        } else {
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthMask(false);
+        }
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);
 
@@ -734,16 +760,19 @@ window.FlameLily = window.FlameLily || {};
         const fy = herow[1] + (diff[1] / d) * 0.6;
         const fz = herow[2] + (diff[2] / d) * 0.6;
         const fw = (0.85 * (d - 0.6)) / d;
+        const pxuFlare = this.pixelH / 2 / Math.tan(rad(this.FOV) / 2);
 
         gl.useProgram(this.pFlare.prog);
         gl.uniformMatrix4fv(this.pFlare.u.VP, true, VP);
-        gl.uniform1f(this.pFlare.u.PXU, PXU);
-        gl.uniform2f(this.pFlare.u.RES, this.renderW, this.renderH);
+        gl.uniform1f(this.pFlare.u.PXU, pxuFlare);
+        gl.uniform2f(this.pFlare.u.RES, this.pixelW, this.pixelH);
         gl.uniform4f(this.pFlare.u.uPos, fx, fy, fz, fw);
         gl.uniform3f(this.pFlare.u.uCol, 1.0 * 4.2 * heart, 0.30 * 4.2 * heart, 0.07 * 4.2 * heart);
+        gl.uniform1i(this.pFlare.u.uDep, 0);
+        gl.uniform1i(this.pFlare.u.uDepScale, this.lowGrid ? C : 0);
         gl.bindVertexArray(this.flareVAO);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        gl.depthMask(true);
+        if (!this.lowGrid) gl.depthMask(true);
       }
 
       // ---- 7. Post-processing: Resolve + Bloom Pyramid + Final ACES ----
@@ -804,7 +833,7 @@ window.FlameLily = window.FlameLily || {};
       // Final ACES composite to canvas
       gl.disable(gl.BLEND);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, W, H);
+      gl.viewport(0, 0, this.outW, this.outH);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sceneTex);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.mips[0].tex);
       const warm = sm((t - 0.3) / 2.5) * (1 - sm((t - 12.0) / 1.8));

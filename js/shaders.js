@@ -291,6 +291,7 @@ in vec4 vSh;
 uniform vec3 EYE, KEY, SPK0, SPK1;
 uniform vec2 SPKI;
 uniform sampler2DShadow SHM;
+uniform int SH_TAPS;
 layout(location=0) out vec4 frag;
 layout(location=1) out vec4 glow;
 
@@ -298,11 +299,13 @@ float shadow(vec3 n){
   vec3 c=vSh.xyz*.5+.5;
   float bias=.0012+.0022*(1.-abs(dot(n,KEY)));
   float s=0.; float r=.7;
+  float invN=1./float(SH_TAPS);
   for(int i=0;i<24;i++){
-    float a=r+float(i)*2.39996, d=sqrt((float(i)+.5)/24.)*.0030;
+    if(i>=SH_TAPS) break;
+    float a=r+float(i)*2.39996, d=sqrt((float(i)+.5)*invN)*.0030;
     s+=texture(SHM,vec3(c.xy+vec2(cos(a),sin(a))*d,c.z-bias));
   }
-  return s/24.;
+  return s*invN;
 }
 
 vec3 bump(vec3 N, vec3 q, float h){
@@ -456,10 +459,11 @@ out float vSoft;
 void put(vec3 w, float size, float minpx){
   gl_Position=VP*vec4(w,1.);
   float z=max(gl_Position.w,.05);
-  float mp=max(1.0, minpx*PSCALE);
-  float s=size*PXU/z;
+  float spread=clamp(pow(PDENS_INV*0.35, 0.25), 1.0, 1.65);
+  float mp=max(1.0, minpx*PSCALE*spread);
+  float s=size*PXU/z*spread;
   float k=min(1., s/mp);
-  vC*=k*k*sst(.25,.9,z)*PDENS_INV;
+  vC*=k*k*sst(.25,.9,z)*(PDENS_INV/(spread*spread));
   gl_PointSize=clamp(max(s,mp), 1., 900.*PSCALE);
 }
 void hide(){ gl_Position=vec4(2.,2.,2.,1.); gl_PointSize=1.; vC=vec4(0.); vSoft=0.; }
@@ -591,6 +595,8 @@ void main(){
 }`;
 
   const FLARE_FS = HEADER + `
+uniform sampler2D uDep;
+uniform int uDepScale;
 in vec2 vLocal;
 in vec3 vCol;
 layout(location=0) out vec4 frag;
@@ -598,6 +604,10 @@ layout(location=1) out vec4 glow;
 void main(){
   float r=dot(vLocal,vLocal);
   if(r>1.) discard;
+  if(uDepScale>0){
+    ivec2 dq=clamp(ivec2(gl_FragCoord.xy)*uDepScale, ivec2(0), textureSize(uDep,0)-1);
+    if(gl_FragCoord.z > texelFetch(uDep, dq, 0).r) discard;
+  }
   float a=exp(-r*4.5)*(1.-r);
   frag=vec4(vCol*a, 0.);
   glow=frag;
@@ -631,7 +641,7 @@ void main(){
 
   const PIXEL_FS = HEADER + `
 uniform sampler2D S, G, D, P;
-uniform int CELL, PMIP;
+uniform int CELL, PMIP, LOW_GRID;
 uniform ivec2 ANCH;
 uniform float PULSE, TT, RING, ASH, BIG;
 uniform vec2 LV, BEAT;
@@ -717,7 +727,7 @@ float star(ivec2 c, vec4 h, float big){
 }
 
 void main(){
-  ivec2 c=ivec2(floor(vec2(ivec2(gl_FragCoord.xy)-ANCH)/float(CELL)));
+  ivec2 c = LOW_GRID>0 ? ivec2(gl_FragCoord.xy) : ivec2(floor(vec2(ivec2(gl_FragCoord.xy)-ANCH)/float(CELL)));
   ivec2 o=c*CELL+ANCH, lim=textureSize(S,0)-1;
   vec3 k=vec3(0.), gl=vec3(0.), p=vec3(0.);
 
@@ -815,7 +825,7 @@ void main(){
 
   // Heartbeat pixel message: "te amo mucho" / "mely"
   if(TT>BEAT.x-.22 && TT<BEAT.y+2.05){
-    ivec2 sc=ivec2(gl_FragCoord.xy)/CELL;
+    ivec2 sc = LOW_GRID>0 ? ivec2(gl_FragCoord.xy) : ivec2(gl_FragCoord.xy)/CELL;
     if(sc.x>=58 && sc.x<=212 && sc.y>=38 && sc.y<=90){
       float fin=smoothstep(BEAT.x-.18, BEAT.x+.16, TT);
       float fout=1.-smoothstep(BEAT.y+1.05, BEAT.y+1.95, TT);
